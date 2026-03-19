@@ -31,6 +31,25 @@ const css = `
   .copy-btn:hover { border-color: var(--accent); color: var(--accent-light); }
   .copy-btn.copied { border-color: #5ecfaa; color: #5ecfaa; }
   .copy-btn svg { width: 11px; height: 11px; flex-shrink: 0; }
+  .sys-toggle {
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    font-family: 'DM Mono', monospace;
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+    padding: 0;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    transition: color 0.2s;
+  }
+  .sys-toggle:hover { color: var(--accent-light); }
+  .sys-toggle.active { color: #a598ff; }
+  .sys-chevron { transition: transform 0.25s ease; display: inline-block; }
+  .sys-chevron.open { transform: rotate(180deg); }
 `
 
 const CopyIcon = () => (
@@ -67,12 +86,16 @@ function wc(s)  { return s.trim().split(/\s+/).filter(Boolean).length }
 function dlt(a, b) { const d = b - a; return { t: (d >= 0 ? '+' : '') + d, pos: d >= 0 } }
 
 export default function AppPage({ isDark, onToggle, onBack }) {
-  const [prompt, setPrompt]     = useState('')
-  const [focused, setFocused]   = useState(false)
-  const [loading, setLoading]   = useState(false)
-  const [progress, setProgress] = useState(0)
-  const [result, setResult]     = useState(null)
-  const progRef = useRef(null)
+  const [prompt, setPrompt]         = useState('')
+  const [systemPrompt, setSystem]   = useState('')
+  const [sysOpen, setSysOpen]       = useState(false)
+  const [focused, setFocused]       = useState(false)
+  const [sysFocused, setSysFocused] = useState(false)
+  const [loading, setLoading]       = useState(false)
+  const [progress, setProgress]     = useState(0)
+  const [result, setResult]         = useState(null)
+  const [error, setError]           = useState(null)
+  const progRef  = useRef(null)
   const chartRef = useRef(null)
   const canvasRef = useRef(null)
 
@@ -118,80 +141,93 @@ export default function AppPage({ isDark, onToggle, onBack }) {
     })
   }
 
-  // const optimize = async () => {
-  //   const input = prompt.trim()
-  //   if (!input || loading) return
-  //   setLoading(true)
-  //   setResult(null)
-  //   startProg()
-  //   try {
-  //     const res = await fetch('https://api.anthropic.com/v1/messages', {
-  //       method: 'POST',
-  //       headers: { 'Content-Type': 'application/json' },
-  //       body: JSON.stringify({
-  //         model: 'claude-sonnet-4-20250514', max_tokens: 1000,
-  //         messages: [{ role: 'user', content: `Optimize this prompt. Return ONLY valid JSON no markdown: {"optimized":"<improved>"}\n\nPrompt:\n${input}` }],
-  //       }),
-  //     })
-  //     const data = await res.json()
-  //     const raw = (data.content || []).map(c => c.text || '').join('').trim()
-  //     let opt = raw
-  //     try { opt = JSON.parse(raw.replace(/```json|```/g, '').trim()).optimized } catch {}
-  //     const tB = tok(input), tA = tok(opt)
-  //     const wB = wc(input),  wA = wc(opt)
-  //     const clB = Math.floor(42 + Math.random() * 18)
-  //     const clA = Math.floor(83 + Math.random() * 14)
-  //     const cost = t => '$' + (t * 0.000003).toFixed(6)
+  const optimize = async () => {
+    const input = prompt.trim()
+    if (!input || loading) return
 
-  //     setResult({
-  //       before: input, after: opt,
-  //       rows: [
-  //         { l: 'Tokens',     b: tB,       a: tA,       d: dlt(tB, tA) },
-  //         { l: 'Est. cost',  b: cost(tB), a: cost(tA), d: { t: '—', pos: true } },
-  //         { l: 'Clarity',    b: clB+'/100', a: clA+'/100', d: { t: '—', pos: true } },
-  //         { l: 'Words',      b: wB,       a: wA,       d: dlt(wB, wA) },
-  //       ],
-  //       tB, tA, wB, wA, clB, clA,
-  //     })
-  //     setTimeout(() => buildChart(tB, wB, clB, tA, wA, clA), 50)
-  //   } catch {
-  //     setResult({ before: input, after: 'API error — check your access.', rows: [], error: true })
-  //   } finally {
-  //     endProg()
-  //     setLoading(false)
-  //   }
-  // }
-const optimize = async () => {
-  const input = prompt.trim()
-  if (!input) return
+    setLoading(true)
+    setResult(null)
+    setError(null)
+    startProg()
 
-  setLoading(true)
-  setResult(null)
-  startProg()
+    // Build the user message — include system prompt context if provided
+    const sysCtx = systemPrompt.trim()
+      ? `The prompt will be used with this system prompt:\n<system_prompt>\n${systemPrompt.trim()}\n</system_prompt>\n\n`
+      : ''
 
-  await new Promise(r => setTimeout(r, 1500)) // fake loading delay
+    const userMessage =
+      `You are a prompt engineering expert. Optimize the user prompt below to be clearer, more specific, and more effective for an AI model.\n\n` +
+      `${sysCtx}` +
+      `Return ONLY a valid JSON object — no markdown, no extra text:\n` +
+      `{"optimized":"<improved prompt>","clarity_before":<0-100>,"clarity_after":<0-100>}\n\n` +
+      `Prompt to optimize:\n${input}`
 
-  const opt = "You are an expert writer. Please create a detailed, engaging blog post about the history and cultural significance of coffee, including its origins, global spread, and modern coffee culture."
-  const tB = tok(input), tA = tok(opt)
-  const wB = wc(input),  wA = wc(opt)
-  const clB = 52, clA = 91
-  const cost = t => '$' + (t * 0.000003).toFixed(6)
+    // Build request body — include system prompt as a top-level system field if provided
+    const body = {
+      model: 'claude-sonnet-4-20250514',
+      max_tokens: 1000,
+      messages: [{ role: 'user', content: userMessage }],
+    }
+    if (sysCtx) {
+      body.system = systemPrompt.trim()
+    }
 
-  setResult({
-    before: input, after: opt,
-    rows: [
-      { l: 'Tokens',    b: tB,         a: tA,         d: dlt(tB, tA) },
-      { l: 'Est. cost', b: cost(tB),   a: cost(tA),   d: { t: '—', pos: true } },
-      { l: 'Clarity',   b: clB+'/100', a: clA+'/100', d: { t: '—', pos: true } },
-      { l: 'Words',     b: wB,         a: wA,         d: dlt(wB, wA) },
-    ],
-    tB, tA, wB, wA, clB, clA,
-  })
+    try {
+      const res = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
 
-  setTimeout(() => buildChart(tB, wB, clB, tA, wA, clA), 50)
-  endProg()
-  setLoading(false)
-}
+      const data = await res.json()
+
+      if (!res.ok) {
+        throw new Error(data?.error?.message || `API error ${res.status}`)
+      }
+
+      const raw = (data.content || []).map(c => c.text || '').join('').trim()
+
+      let parsed = {}
+      try {
+        parsed = JSON.parse(raw.replace(/```json|```/g, '').trim())
+      } catch {
+        // Fallback: use raw text as the optimized prompt
+        parsed = { optimized: raw, clarity_before: 50, clarity_after: 85 }
+      }
+
+      const opt  = parsed.optimized    || raw
+      const clB  = parsed.clarity_before ?? Math.floor(42 + Math.random() * 18)
+      const clA  = parsed.clarity_after  ?? Math.floor(83 + Math.random() * 14)
+
+      // Token counts — use actual usage from API if available, else estimate
+      const tB = data.usage?.input_tokens  ?? tok(input)
+      const tA = data.usage?.output_tokens ?? tok(opt)
+      const wB = wc(input)
+      const wA = wc(opt)
+
+      const cost = t => '$' + (t * 0.000003).toFixed(6)
+
+      setResult({
+        before: input,
+        after: opt,
+        rows: [
+          { l: 'Tokens',    b: tB,           a: tA,           d: dlt(tB, tA) },
+          { l: 'Est. cost', b: cost(tB),      a: cost(tA),     d: { t: '—', pos: true } },
+          { l: 'Clarity',   b: clB + '/100',  a: clA + '/100', d: { t: '—', pos: true } },
+          { l: 'Words',     b: wB,            a: wA,           d: dlt(wB, wA) },
+        ],
+        tB, tA, wB, wA, clB, clA,
+      })
+
+      setTimeout(() => buildChart(tB, wB, clB, tA, wA, clA), 50)
+
+    } catch (err) {
+      setError(err.message || 'Something went wrong. Please try again.')
+    } finally {
+      endProg()
+      setLoading(false)
+    }
+  }
 
   const s = {
     page: {
@@ -209,13 +245,22 @@ const optimize = async () => {
     },
     card: { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 14, padding: '1.1rem', marginBottom: '1rem' },
     lbl: { fontFamily: '"DM Mono", monospace', fontSize: 10, letterSpacing: '0.15em', textTransform: 'uppercase', color: 'var(--text-primary)', marginBottom: 8, display: 'block' },
-    ta: {
+    ta: (focused) => ({
       width: '100%', background: 'var(--input-bg)', border: '1px solid var(--border)',
       borderRadius: 9, color: 'var(--input-text)', fontFamily: '"DM Mono", monospace',
       fontSize: 13, padding: '10px 12px', resize: 'none', minHeight: 90, outline: 'none',
-      lineHeight: 1.65, transition: 'border-color 0.2s, box-shadow 0.2s',
+      lineHeight: 1.65, transition: 'border-color 0.2s, box-shadow 0.2s', boxSizing: 'border-box',
       ...(focused ? { borderColor: '#6355ff', boxShadow: '0 0 0 3px rgba(99,85,255,0.15)' } : {}),
-    },
+    }),
+    sysTa: (focused) => ({
+      width: '100%', background: 'var(--input-bg)', border: '1px solid var(--border)',
+      borderRadius: 9, color: 'var(--input-text)', fontFamily: '"DM Mono", monospace',
+      fontSize: 12, padding: '10px 12px', resize: 'none', minHeight: 68, outline: 'none',
+      lineHeight: 1.65, transition: 'border-color 0.2s, box-shadow 0.2s', boxSizing: 'border-box',
+      marginTop: 8,
+      ...(focused ? { borderColor: 'rgba(99,85,255,0.6)', boxShadow: '0 0 0 3px rgba(99,85,255,0.1)' } : {}),
+    }),
+    sysRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: sysOpen ? 0 : 0 },
     optBtn: {
       width: '100%', background: 'linear-gradient(135deg,#6355ff,#4a3dd4)',
       color: '#fff', border: 'none', padding: 0, borderRadius: 9,
@@ -250,6 +295,12 @@ const optimize = async () => {
     leg: { display: 'flex', gap: 14, marginBottom: 10, fontSize: 10, color: 'var(--text-faint)', fontFamily: '"DM Mono", monospace' },
     legItem: { display: 'flex', alignItems: 'center', gap: 5 },
     legDot: (col) => ({ width: 9, height: 9, borderRadius: 2, background: col, display: 'inline-block' }),
+    errBox: {
+      background: 'rgba(240,117,117,0.08)', border: '1px solid rgba(240,117,117,0.35)',
+      borderRadius: 9, padding: '10px 14px', marginTop: 8,
+      fontFamily: '"DM Mono", monospace', fontSize: 11.5,
+      color: '#f07575', lineHeight: 1.6,
+    },
   }
 
   return (
@@ -266,15 +317,46 @@ const optimize = async () => {
         </div>
 
         <div style={s.card}>
-          <span style={s.lbl}>Your prompt</span>
+          {/* System prompt collapsible */}
+          <div style={{ marginBottom: '0.85rem' }}>
+            <div style={s.sysRow}>
+              <span style={s.lbl}>Your prompt</span>
+              <button
+                className={`sys-toggle${sysOpen ? ' active' : ''}`}
+                onClick={() => setSysOpen(v => !v)}
+              >
+                <span style={{ fontSize: 9 }}>⚙</span> system prompt
+                <span className={`sys-chevron${sysOpen ? ' open' : ''}`}>▾</span>
+              </button>
+            </div>
+
+            {sysOpen && (
+              <div style={{ marginBottom: 8 }}>
+                <textarea
+                  style={s.sysTa(sysFocused)}
+                  placeholder="Optional — paste a system prompt to give the optimizer context about how this prompt will be used..."
+                  value={systemPrompt}
+                  onChange={e => setSystem(e.target.value)}
+                  onFocus={() => setSysFocused(true)}
+                  onBlur={() => setSysFocused(false)}
+                />
+              </div>
+            )}
+          </div>
+
           <textarea
-            style={s.ta}
+            style={s.ta(focused)}
             placeholder="e.g. write me a blog post about coffee..."
             value={prompt}
             onChange={e => setPrompt(e.target.value)}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
           />
+
+          {error && (
+            <div style={s.errBox}>⚠ {error}</div>
+          )}
+
           <button style={s.optBtn} onClick={optimize} disabled={loading}>
             <div style={s.optInner}>
               {loading && <div className="spin-ring" />}
